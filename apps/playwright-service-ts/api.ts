@@ -86,7 +86,7 @@ let browser: Browser;
 const initializeBrowser = async () => {
   browser = await chromium.launch({
     channel: 'chrome',
-    headless: true,
+    headless: false,
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
