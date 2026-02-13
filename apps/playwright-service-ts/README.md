@@ -9,11 +9,12 @@ This is a simple web scraping service built with Express and Playwright.
 - Blocks media files to reduce bandwidth usage.
 - Uses random user-agent strings to avoid detection.
 - Strategy to ensure the page is fully rendered.
+- Replace playwright with patchright.
 
 ## Install
 ```bash
 npm install
-npx playwright install
+npx patchright install chrome
 ```
 
 ## RUN

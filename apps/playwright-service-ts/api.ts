@@ -1,7 +1,6 @@
 import express, { Request, Response } from 'express';
-import { chromium, Browser, BrowserContext, Route, Request as PlaywrightRequest, Page } from 'playwright';
+import { chromium, Browser, BrowserContext, Route, Request as PlaywrightRequest, Page } from 'patchright';
 import dotenv from 'dotenv';
-import UserAgent from 'user-agents';
 import { getError } from './helpers/get_error';
 
 dotenv.config();
@@ -86,6 +85,7 @@ let browser: Browser;
 
 const initializeBrowser = async () => {
   browser = await chromium.launch({
+    channel: 'chrome',
     headless: true,
     args: [
       '--no-sandbox',
@@ -100,11 +100,9 @@ const initializeBrowser = async () => {
 };
 
 const createContext = async (skipTlsVerification: boolean = false) => {
-  const userAgent = new UserAgent().toString();
   const viewport = { width: 1280, height: 800 };
 
   const contextOptions: any = {
-    userAgent,
     viewport,
     ignoreHTTPSErrors: skipTlsVerification,
   };
