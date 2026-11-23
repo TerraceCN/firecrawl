@@ -6,8 +6,9 @@ import {
   scrapeStatusRaw,
   zdrcleaner,
   idmux,
+  describeV1,
 } from "./lib";
-import { describeIf, TEST_PRODUCTION } from "../lib";
+import { TEST_PRODUCTION } from "../lib";
 import {
   getLogs,
   expectScrapeIsCleanedUp,
@@ -16,20 +17,16 @@ import {
   expectScrapesAreFullyCleanedAfterZDRCleaner,
   expectBatchScrapeIsCleanedUp,
 } from "../zdr-helpers";
+import { HAS_JOB_LOG } from "../job-log";
 
-describeIf(TEST_PRODUCTION)("Zero Data Retention", () => {
+describeV1(TEST_PRODUCTION && HAS_JOB_LOG)("Zero Data Retention", () => {
   describe.each(["Team-scoped", "Request-scoped"] as const)("%s", scope => {
     it("should clean up a scrape immediately", async () => {
       let identity = await idmux({
         name: `zdr/${scope}/scrape`,
         credits: 10000,
         flags: {
-          allowZDR: true,
-          ...(scope === "Team-scoped"
-            ? {
-                forceZDR: true,
-              }
-            : {}),
+          scrapeZDR: scope === "Team-scoped" ? "forced" : "allowed",
         },
       });
 
@@ -66,12 +63,7 @@ describeIf(TEST_PRODUCTION)("Zero Data Retention", () => {
           name: `zdr/${scope}/crawl`,
           credits: 10000,
           flags: {
-            allowZDR: true,
-            ...(scope === "Team-scoped"
-              ? {
-                  forceZDR: true,
-                }
-              : {}),
+            scrapeZDR: scope === "Team-scoped" ? "forced" : "allowed",
           },
         });
 
@@ -122,12 +114,7 @@ describeIf(TEST_PRODUCTION)("Zero Data Retention", () => {
           name: `zdr/${scope}/batch-scrape`,
           credits: 10000,
           flags: {
-            allowZDR: true,
-            ...(scope === "Team-scoped"
-              ? {
-                  forceZDR: true,
-                }
-              : {}),
+            scrapeZDR: scope === "Team-scoped" ? "forced" : "allowed",
           },
         });
 

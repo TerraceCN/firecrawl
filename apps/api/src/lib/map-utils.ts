@@ -7,6 +7,8 @@ import {
   MAX_MAP_LIMIT,
 } from "../controllers/v2/types";
 import { crawlToCrawler, StoredCrawl } from "./crawl-redis";
+import { getScrapeZDR, getSearchForcedKind } from "./zdr-helpers";
+import { resolveSafeMode } from "./safe-mode";
 import {
   checkAndUpdateURLForMap,
   isSameDomain,
@@ -14,6 +16,7 @@ import {
   resolveRedirects,
 } from "./validateUrl";
 import { fireEngineMap } from "../search/fireEngine";
+import { isUsOnly } from "./us-only";
 import { redisEvictConnection } from "../services/redis";
 import {
   generateURLSplits,
@@ -49,7 +52,7 @@ function dedupeMapDocumentArray(documents: MapDocument[]): MapDocument[] {
   return Array.from(urlMap.values());
 }
 
-async function queryIndex(
+export async function queryIndex(
   url: string,
   limit: number,
   useIndex: boolean,
@@ -85,8 +88,10 @@ export async function getMapResults({
   includeSubdomains = true,
   crawlerOptions = {},
   teamId,
+  orgId,
   allowExternalLinks,
   abort = new AbortController().signal,
+  mock,
   filterByPath = true,
   flags,
   useIndex = true,
@@ -95,6 +100,7 @@ export async function getMapResults({
   headers,
   maxFireEngineResults = MAX_FIRE_ENGINE_RESULTS,
   id: providedId,
+  zeroDataRetention: requestZeroDataRetention = false,
 }: {
   url: string;
   search?: string;
@@ -102,6 +108,7 @@ export async function getMapResults({
   includeSubdomains?: boolean;
   crawlerOptions?: any;
   teamId: string;
+  orgId?: string | null;
   origin?: string;
   includeMetadata?: boolean;
   allowExternalLinks?: boolean;
@@ -115,10 +122,22 @@ export async function getMapResults({
   headers?: Record<string, string>;
   maxFireEngineResults?: number;
   id?: string;
+  /** The calling request's own zero data retention, on top of the team's. */
+  zeroDataRetention?: boolean;
 }): Promise<MapResult> {
   const functionStartTime = Date.now();
 
-  const resolvedUrl = await resolveRedirects(url, abort);
+  // Safe Mode lockdown: serve links from the index only — skip live search +
+  // sitemap discovery. Derived here from the team flags so every caller
+  // (map, extract, llmstxt, prompt enhancement) honors it.
+  const indexOnly =
+    resolveSafeMode(flags, undefined, url).safeMode?.lockdown === true;
+
+  // Under lockdown (index-only) resolving redirects would HEAD/GET the target,
+  // which the zero-outbound guarantee forbids — use the URL as given.
+  const resolvedUrl = indexOnly
+    ? url
+    : await resolveRedirects(url, abort, mock);
 
   // If the resolved URL is on a different domain, replace the hostname
   if (!isSameDomain(url, resolvedUrl)) {
@@ -130,7 +149,14 @@ export async function getMapResults({
 
   const id = providedId ?? uuidv7();
   let mapResults: MapDocument[] = [];
-  const zeroDataRetention = flags?.forceZDR || false;
+  // Lockdown (index-only) is cache-only, which implies zero data retention —
+  // and must never write its empty live-search result into the shared cache.
+  const zeroDataRetention =
+    requestZeroDataRetention || getScrapeZDR(flags) === "forced" || indexOnly;
+  // The site search is a query sent to a search provider, so it also follows
+  // the team's search zero data retention.
+  const searchZeroDataRetention =
+    zeroDataRetention || getSearchForcedKind(flags) === "zdr";
 
   const sc: StoredCrawl = {
     originUrl: url,
@@ -143,7 +169,7 @@ export async function getMapResults({
       ...(location ? { location } : {}),
       ...(headers ? { headers } : {}),
     }),
-    internalOptions: { teamId },
+    internalOptions: { teamId, orgId: orgId ?? null },
     team_id: teamId,
     createdAt: Date.now(),
     zeroDataRetention,
@@ -178,7 +204,6 @@ export async function getMapResults({
 
     if (sitemap > 0) {
       mapResults = mapResults
-        .slice(1)
         .map(x => {
           try {
             return {
@@ -205,7 +230,8 @@ export async function getMapResults({
       Math.min(maxFireEngineResults, limit) / resultsPerPage,
     );
 
-    const cacheKey = `fireEngineMap:${mapUrl}`;
+    const usOnly = isUsOnly(flags);
+    const cacheKey = `fireEngineMap:${usOnly ? "us-only:" : ""}${mapUrl}`;
     const cachedResult = ignoreCache
       ? null
       : await redisEvictConnection.get(cacheKey);
@@ -216,12 +242,18 @@ export async function getMapResults({
         {
           numResults: resultsPerPage,
           page,
+          usOnly,
+          zeroDataRetention: searchZeroDataRetention,
         },
         abort,
       );
     };
 
     const fetchAllPages = async (): Promise<any[]> => {
+      if (indexOnly) {
+        // Lockdown: no live search discovery, serve from the index only.
+        return [];
+      }
       if (cachedResult) {
         return JSON.parse(cachedResult);
       }
@@ -241,7 +273,7 @@ export async function getMapResults({
       fetchAllPages(),
     ]);
 
-    if (!zeroDataRetention) {
+    if (!searchZeroDataRetention) {
       await redisEvictConnection.set(
         cacheKey,
         JSON.stringify(searchResults),
@@ -254,7 +286,7 @@ export async function getMapResults({
       mapResults.push(...indexResults);
     }
 
-    if (crawlerOptions.sitemap === "include") {
+    if (crawlerOptions.sitemap === "include" && !indexOnly) {
       try {
         await crawler.tryGetSitemap(
           urls => {
@@ -369,6 +401,7 @@ export async function buildPromptWithWebsiteStructure({
   basePrompt,
   url,
   teamId,
+  orgId,
   flags,
   logger,
   limit = 50,
@@ -376,10 +409,12 @@ export async function buildPromptWithWebsiteStructure({
   allowExternalLinks = false,
   useIndex = true,
   maxFireEngineResults = 500,
+  zeroDataRetention = false,
 }: {
   basePrompt: string;
   url: string;
   teamId: string;
+  orgId?: string | null;
   flags: TeamFlags | null;
   logger: Logger;
   limit?: number;
@@ -387,6 +422,7 @@ export async function buildPromptWithWebsiteStructure({
   allowExternalLinks?: boolean;
   useIndex?: boolean;
   maxFireEngineResults?: number;
+  zeroDataRetention?: boolean;
 }): Promise<{ prompt: string; websiteUrls: string[] }> {
   try {
     logger.debug("Getting website structure for prompt enhancement");
@@ -396,11 +432,13 @@ export async function buildPromptWithWebsiteStructure({
       includeSubdomains,
       crawlerOptions: { sitemap: "include" },
       teamId,
+      orgId: orgId ?? null,
       flags,
       allowExternalLinks,
       filterByPath: false,
       useIndex,
       maxFireEngineResults,
+      zeroDataRetention,
     });
 
     const websiteUrls = mapResult.mapResults.map(doc => doc.url);

@@ -17,14 +17,31 @@ import {
 import request from "supertest";
 import {
   TEST_API_URL,
+  describeIf,
   scrapeTimeout,
   indexCooldown,
   Identity,
   idmux,
 } from "../lib";
+import { sunsetOf } from "../../../lib/deprecations";
 
 // Re-export shared utilities for backwards compatibility
 export { scrapeTimeout, indexCooldown, Identity, idmux };
+
+// From the v1 sunset every v1 route answers 410, so suites that expect its
+// old behavior stop running.
+export const V1_LIVE = Date.now() < sunsetOf("v1_scrape");
+export const describeV1 = (cond = true) => describeIf(V1_LIVE && cond);
+
+// From the extract sunset /v1/extract answers 410 instead of extracting.
+export const EXTRACT_SUNSET = sunsetOf("v1_extract");
+export const EXTRACT_LIVE = Date.now() < EXTRACT_SUNSET;
+export const describeExtract = (cond = true) =>
+  describeIf(EXTRACT_LIVE && cond);
+
+// Deep research and llms.txt answer 410 from their own sunsets.
+export const DEEP_RESEARCH_LIVE = Date.now() < sunsetOf("v1_deep_research");
+export const LLMSTXT_LIVE = Date.now() < sunsetOf("v1_llmstxt");
 
 const pollSleep = async () => new Promise(r => setTimeout(r, 50));
 
@@ -410,7 +427,7 @@ export async function extract(
 // Search API
 // =========================================
 
-async function searchRaw(body: SearchRequestInput, identity: Identity) {
+export async function searchRaw(body: SearchRequestInput, identity: Identity) {
   return await request(TEST_API_URL)
     .post("/v1/search")
     .set("Authorization", `Bearer ${identity.apiKey}`)
@@ -465,6 +482,46 @@ export async function tokenUsage(
       .set("Authorization", `Bearer ${identity.apiKey}`)
       .set("Content-Type", "application/json")
   ).body.data;
+}
+
+export async function creditUsageHistorical(identity: Identity): Promise<{
+  success: boolean;
+  periods: {
+    startDate: string | null;
+    endDate: string | null;
+    creditsUsed: number;
+  }[];
+}> {
+  const req = await request(TEST_API_URL)
+    .get("/v1/team/credit-usage/historical")
+    .set("Authorization", `Bearer ${identity.apiKey}`)
+    .set("Content-Type", "application/json");
+
+  if (req.status !== 200) {
+    throw req.body;
+  }
+
+  return req.body;
+}
+
+export async function tokenUsageHistorical(identity: Identity): Promise<{
+  success: boolean;
+  periods: {
+    startDate: string | null;
+    endDate: string | null;
+    tokensUsed: number;
+  }[];
+}> {
+  const req = await request(TEST_API_URL)
+    .get("/v1/team/token-usage/historical")
+    .set("Authorization", `Bearer ${identity.apiKey}`)
+    .set("Content-Type", "application/json");
+
+  if (req.status !== 200) {
+    throw req.body;
+  }
+
+  return req.body;
 }
 
 // =========================================
