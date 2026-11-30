@@ -561,7 +561,8 @@ export interface ProductPrice {
 }
 
 export interface ProductAvailability {
-  inStock: boolean;
+  /** null when the page doesn't state stock. */
+  inStock: boolean | null;
   text?: string;
 }
 
@@ -2103,7 +2104,7 @@ export interface AgentOptions {
 
 export interface ConcurrencyCheck {
   concurrency: number;
-  maxConcurrency: number;
+  maxConcurrency: number | null;
 }
 
 export interface CreditUsage {
@@ -2253,7 +2254,7 @@ export interface QueueStatusResponse {
   jobsInQueue: number;
   activeJobsInQueue: number;
   waitingJobsInQueue: number;
-  maxConcurrency: number;
+  maxConcurrency: number | null;
   mostRecentSuccess: string | null;
 }
 
